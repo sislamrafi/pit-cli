@@ -48,6 +48,23 @@ export interface ProjectDoc {
   updated_at: string;
 }
 
+export interface SharedFileVersion {
+  path: string;
+  version: number;
+  unchanged: boolean;
+}
+
+export interface ProjectSharedFile {
+  subproject_id: string;
+  subproject_slug: string;
+  path: string;
+  branch: string;
+  version: number;
+  content: string;
+  source_commit_sha: string;
+  updated_at: string;
+}
+
 export class ApiClient {
   constructor(private readonly config: ApiClientConfig) {}
 
@@ -133,6 +150,20 @@ export class ApiClient {
     return this.request(
       'GET',
       `/api/projects/${projectSlug}/docs?branch=${encodeURIComponent(branch)}`,
+    );
+  }
+
+  pushSharedFile(
+    subprojectId: string,
+    file: { branch: string; path: string; content: string; source_commit_sha: string },
+  ): Promise<ApiResult<SharedFileVersion>> {
+    return this.request('POST', `/api/subprojects/${subprojectId}/files`, file);
+  }
+
+  getProjectFiles(projectSlug: string, branch: string): Promise<ApiResult<ProjectSharedFile[]>> {
+    return this.request(
+      'GET',
+      `/api/projects/${projectSlug}/files?branch=${encodeURIComponent(branch)}`,
     );
   }
 }

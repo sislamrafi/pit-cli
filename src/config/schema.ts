@@ -23,6 +23,15 @@ export const pitConfigSchema = z.object({
   last_relevant_diff_hash_by_branch: z.record(z.string(), z.string()).default({}),
   /** Overrides the built-in "integration-relevant" glob list, if the user wants to customize it. */
   integration_relevant_globs: z.array(z.string()).optional(),
+  /** Overrides the built-in "shared file" glob list (proto files, common schemas, shared config). */
+  shared_file_globs: z.array(z.string()).optional(),
+  /**
+   * Hash of the current set of changed shared files that were already auto-pushed to the
+   * server, keyed by branch — same "HEAD not moving" problem and same fix as
+   * last_relevant_diff_hash_by_branch, just for the shared-files publish step instead of the
+   * INTEGRATION.md one.
+   */
+  last_shared_files_hash_by_branch: z.record(z.string(), z.string()).default({}),
 
   // --- server linkage (set by `pit connect`) ---------------------------------
   project_slug: z.string().optional(),

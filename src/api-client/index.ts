@@ -3,7 +3,16 @@ import { readCredentials } from '../credentials.js';
 import type { ApiClientConfig } from './types.js';
 
 export { ApiClient } from './client.js';
-export type { Me, Project, Subproject, DocVersion, LatestDoc, ProjectDoc } from './client.js';
+export type {
+  Me,
+  Project,
+  Subproject,
+  DocVersion,
+  LatestDoc,
+  ProjectDoc,
+  SharedFileVersion,
+  ProjectSharedFile,
+} from './client.js';
 export type { ApiClientConfig, ApiResult, ApiError } from './types.js';
 
 export function createApiClient(config: ApiClientConfig): ApiClient {

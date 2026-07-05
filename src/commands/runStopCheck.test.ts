@@ -1,9 +1,10 @@
-import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
+import { describe, expect, test, beforeEach, afterEach, mock } from 'bun:test';
 import { execa } from 'execa';
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runStopCheck } from './runStopCheck.js';
+import { runStopCheck, type PublishSharedFiles } from './runStopCheck.js';
+import type { PushSharedFilesResult } from './sync.js';
 import { readConfig, writeConfig, createDefaultConfig } from '../config/index.js';
 import { getCurrentCommitSha } from '../git/index.js';
 
@@ -212,5 +213,167 @@ describe('runStopCheck', () => {
     expect(config.last_processed_sha_by_branch['feature-y']).toBe(featureSha as string);
     // main's baseline is untouched by feature-y's run.
     expect(config.last_processed_sha_by_branch[BRANCH]).toBe(baselineSha as string);
+  });
+});
+
+describe('runStopCheck — shared files', () => {
+  function fakePublish(
+    impl: PublishSharedFiles = (_cwd, _branch, _subprojectId, paths) =>
+      Promise.resolve<PushSharedFilesResult>({ pushed: paths, unchanged: [], failed: [] }),
+  ) {
+    return mock(impl);
+  }
+
+  test('auto-pushes a changed shared file without blocking, when connected', async () => {
+    const baselineSha = await getCurrentCommitSha({ cwd: repoDir });
+    await writeConfig(
+      {
+        ...createDefaultConfig({
+          subprojectName: 'svc',
+          initialBranch: BRANCH,
+          initialSha: baselineSha,
+        }),
+        project_slug: 'shop',
+        subproject_id: 'sub-123',
+        subproject_slug: 'svc',
+      },
+      repoDir,
+    );
+
+    await mkdir(join(repoDir, 'shared'), { recursive: true });
+    await writeFile(join(repoDir, 'shared', 'user.schema.json'), '{}', 'utf-8');
+
+    const publish = fakePublish();
+    const outcome = await runStopCheck(repoDir, {}, publish);
+
+    expect(outcome.decision).toBe('allow');
+    expect(outcome.message).toContain('Auto-pushed 1 shared file(s): shared/user.schema.json');
+    expect(publish).toHaveBeenCalledTimes(1);
+    const [, , subprojectId, paths] = publish.mock.calls[0] ?? [];
+    expect(subprojectId).toBe('sub-123');
+    expect(paths).toEqual(['shared/user.schema.json']);
+
+    const config = await readConfig(repoDir);
+    expect(config.last_shared_files_hash_by_branch[BRANCH]).toBeDefined();
+  });
+
+  test('does not re-push the same unchanged shared file content on the next check', async () => {
+    const baselineSha = await getCurrentCommitSha({ cwd: repoDir });
+    await writeConfig(
+      {
+        ...createDefaultConfig({
+          subprojectName: 'svc',
+          initialBranch: BRANCH,
+          initialSha: baselineSha,
+        }),
+        project_slug: 'shop',
+        subproject_id: 'sub-123',
+        subproject_slug: 'svc',
+      },
+      repoDir,
+    );
+
+    await mkdir(join(repoDir, 'shared'), { recursive: true });
+    await writeFile(join(repoDir, 'shared', 'user.schema.json'), '{}', 'utf-8');
+
+    const publish = fakePublish();
+    await runStopCheck(repoDir, {}, publish);
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    const again = await runStopCheck(repoDir, {}, publish);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(again.message).not.toContain('Auto-pushed');
+
+    // Editing the file further produces new content and pushes again.
+    await writeFile(join(repoDir, 'shared', 'user.schema.json'), '{"id": 1}', 'utf-8');
+    await runStopCheck(repoDir, {}, publish);
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  test('reports a hint instead of pushing when the repo is not connected to a project', async () => {
+    const baselineSha = await getCurrentCommitSha({ cwd: repoDir });
+    await writeConfig(
+      createDefaultConfig({
+        subprojectName: 'svc',
+        initialBranch: BRANCH,
+        initialSha: baselineSha,
+      }),
+      repoDir,
+    );
+
+    await mkdir(join(repoDir, 'shared'), { recursive: true });
+    await writeFile(join(repoDir, 'shared', 'user.schema.json'), '{}', 'utf-8');
+
+    const publish = fakePublish();
+    const outcome = await runStopCheck(repoDir, {}, publish);
+
+    expect(publish).not.toHaveBeenCalled();
+    expect(outcome.message).toContain("isn't connected to a PIT project");
+  });
+
+  test('does not record the hash when the push fails, so it retries next time', async () => {
+    const baselineSha = await getCurrentCommitSha({ cwd: repoDir });
+    await writeConfig(
+      {
+        ...createDefaultConfig({
+          subprojectName: 'svc',
+          initialBranch: BRANCH,
+          initialSha: baselineSha,
+        }),
+        project_slug: 'shop',
+        subproject_id: 'sub-123',
+        subproject_slug: 'svc',
+      },
+      repoDir,
+    );
+
+    await mkdir(join(repoDir, 'shared'), { recursive: true });
+    await writeFile(join(repoDir, 'shared', 'user.schema.json'), '{}', 'utf-8');
+
+    const failing = fakePublish((_cwd, _branch, _subprojectId, paths) =>
+      Promise.resolve({
+        pushed: [],
+        unchanged: [],
+        failed: paths.map((path) => ({ path, message: 'network error' })),
+      }),
+    );
+    const outcome = await runStopCheck(repoDir, {}, failing);
+    expect(outcome.message).toContain('Failed to auto-push');
+
+    const config = await readConfig(repoDir);
+    expect(config.last_shared_files_hash_by_branch[BRANCH]).toBeUndefined();
+
+    const succeeding = fakePublish();
+    await runStopCheck(repoDir, {}, succeeding);
+    expect(succeeding).toHaveBeenCalledTimes(1);
+  });
+
+  test('shared-file push happens alongside a blocked INTEGRATION.md update in the same turn', async () => {
+    const baselineSha = await getCurrentCommitSha({ cwd: repoDir });
+    await writeConfig(
+      {
+        ...createDefaultConfig({
+          subprojectName: 'svc',
+          initialBranch: BRANCH,
+          initialSha: baselineSha,
+        }),
+        project_slug: 'shop',
+        subproject_id: 'sub-123',
+        subproject_slug: 'svc',
+      },
+      repoDir,
+    );
+
+    await mkdir(join(repoDir, 'routes'), { recursive: true });
+    await writeFile(join(repoDir, 'routes', 'users.ts'), 'export const route = "/users";', 'utf-8');
+    await mkdir(join(repoDir, 'shared'), { recursive: true });
+    await writeFile(join(repoDir, 'shared', 'user.schema.json'), '{}', 'utf-8');
+
+    const publish = fakePublish();
+    const outcome = await runStopCheck(repoDir, {}, publish);
+
+    expect(outcome.decision).toBe('block');
+    expect(outcome.message).toContain('Auto-pushed 1 shared file(s)');
+    expect(publish).toHaveBeenCalledTimes(1);
   });
 });

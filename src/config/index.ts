@@ -71,6 +71,7 @@ export function createDefaultConfig(input: {
     created_at: new Date().toISOString(),
     last_processed_sha_by_branch: lastProcessedShaByBranch,
     last_relevant_diff_hash_by_branch: {},
+    last_shared_files_hash_by_branch: {},
     branch_mode: 'auto',
   };
 }

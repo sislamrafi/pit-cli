@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Command } from 'commander';
-import { configExists, readConfig, writeConfig } from '../config/index.js';
+import { createAuthedClient } from '../api-client/index.js';
+import { configExists, readConfig, writeConfig, type PitConfig } from '../config/index.js';
 import {
   getCurrentBranch,
   getCurrentCommitSha,
@@ -11,6 +12,8 @@ import {
   type ChangedFile,
 } from '../git/index.js';
 import { DEFAULT_RELEVANT_GLOBS, filterRelevantFiles } from '../integration/relevantFiles.js';
+import { DEFAULT_SHARED_FILE_GLOBS, filterSharedFiles } from '../integration/sharedFiles.js';
+import { pushSharedFiles, type PushSharedFilesResult } from './sync.js';
 
 const MAX_DIFF_CHARS = 8000;
 
@@ -25,7 +28,8 @@ export interface StopHookInput {
  * `allow` lets the session stop normally; `block` makes the ALREADY-RUNNING Claude session
  * (CLI or VS Code extension — whichever fired the hook) continue and act on `reason`.
  * This is why no separate `claude` binary is needed: the session that just finished the
- * turn does the INTEGRATION.md update itself.
+ * turn does the INTEGRATION.md update itself. Shared files never trigger `block` — pushing
+ * their current content needs no LLM step, so it's always done directly against `allow`.
  */
 export type StopCheckOutcome =
   { decision: 'allow'; message: string } | { decision: 'block'; reason: string; message: string };
@@ -72,6 +76,19 @@ export function hashRelevantDiff(relevantFiles: ChangedFile[], diffText: string)
   return createHash('sha256').update(fingerprint).update('\0').update(diffText).digest('hex');
 }
 
+export interface SharedFileContent {
+  path: string;
+  content: string;
+}
+
+export function hashSharedFilesContent(files: SharedFileContent[]): string {
+  const fingerprint = [...files]
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .map((f) => `${f.path}:${f.content}`)
+    .join('\0');
+  return createHash('sha256').update(fingerprint).digest('hex');
+}
+
 function buildReason(changedPaths: string[], diff: string): string {
   return [
     `PIT: integration-relevant files changed this session: ${changedPaths.join(', ')}.`,
@@ -90,9 +107,99 @@ function buildReason(changedPaths: string[], diff: string): string {
   ].join('\n');
 }
 
+/**
+ * Pushes the current content of every given path as a new shared-file version. Defaults to
+ * a real, authenticated push; tests inject a fake to avoid touching the network or this
+ * machine's real ~/.pit/credentials.json.
+ */
+export type PublishSharedFiles = (
+  cwd: string,
+  branch: string,
+  subprojectId: string,
+  paths: string[],
+) => Promise<PushSharedFilesResult>;
+
+async function defaultPublishSharedFiles(
+  cwd: string,
+  branch: string,
+  subprojectId: string,
+  paths: string[],
+): Promise<PushSharedFilesResult> {
+  const client = await createAuthedClient();
+  if (!client) {
+    return {
+      pushed: [],
+      unchanged: [],
+      failed: paths.map((path) => ({ path, message: 'not logged in (`pit login`)' })),
+    };
+  }
+  return pushSharedFiles(cwd, client, subprojectId, branch, paths);
+}
+
+/**
+ * Shared files (proto files, common JSON schemas, shared config) need no LLM step — their
+ * current content already IS the artifact — so this pushes them directly and reports what
+ * happened as plain text, never as a `block` decision. Returns '' when there's nothing to say.
+ */
+async function autoPushChangedSharedFiles(
+  cwd: string,
+  config: PitConfig,
+  branch: string,
+  changedFiles: ChangedFile[],
+  publish: PublishSharedFiles,
+): Promise<{ message: string; newHash: string | null }> {
+  const globs = config.shared_file_globs ?? DEFAULT_SHARED_FILE_GLOBS;
+  const changedShared = filterSharedFiles(changedFiles, globs).filter(
+    (f) => f.status !== 'deleted',
+  );
+  if (changedShared.length === 0) {
+    return { message: '', newHash: null };
+  }
+
+  const contents = await Promise.all(
+    changedShared.map(async (f) => ({
+      path: f.path,
+      content: await readFile(join(cwd, f.path), 'utf-8').catch(() => ''),
+    })),
+  );
+  const hash = hashSharedFilesContent(contents);
+  if (hash === config.last_shared_files_hash_by_branch[branch]) {
+    return { message: '', newHash: null };
+  }
+
+  if (!config.subproject_id) {
+    return {
+      message: ` ${changedShared.length} shared file(s) changed (${changedShared.map((f) => f.path).join(', ')}) but this repo isn't connected to a PIT project — run \`pit connect --project <slug>\` then \`pit push\`.`,
+      newHash: null,
+    };
+  }
+
+  const result = await publish(
+    cwd,
+    branch,
+    config.subproject_id,
+    changedShared.map((f) => f.path),
+  );
+  if (result.failed.length > 0) {
+    const details = result.failed.map((f) => `${f.path} (${f.message})`).join(', ');
+    // Don't record the hash on failure — retry on the next Stop event.
+    return { message: ` Failed to auto-push shared file(s): ${details}.`, newHash: null };
+  }
+  if (result.pushed.length > 0) {
+    return {
+      message: ` Auto-pushed ${result.pushed.length} shared file(s): ${result.pushed.join(', ')}.`,
+      newHash: hash,
+    };
+  }
+  // Nothing failed, nothing new to push (server already had this content) — still record the
+  // hash so we don't recompute this every turn.
+  return { message: '', newHash: hash };
+}
+
 export async function runStopCheck(
   cwd: string,
   hookInput: StopHookInput = {},
+  publishSharedFiles: PublishSharedFiles = defaultPublishSharedFiles,
 ): Promise<StopCheckOutcome> {
   if (!(await configExists(cwd))) {
     return {
@@ -101,7 +208,7 @@ export async function runStopCheck(
     };
   }
 
-  const config = await readConfig(cwd);
+  let config = await readConfig(cwd);
   const currentSha = await getCurrentCommitSha({ cwd });
   if (!currentSha) {
     return { decision: 'allow', message: 'repo has no commits yet, skipping.' };
@@ -125,14 +232,23 @@ export async function runStopCheck(
     } else {
       nextHashes[branch] = relevantDiffHash;
     }
-    await writeConfig(
-      {
-        ...config,
-        last_processed_sha_by_branch: { ...config.last_processed_sha_by_branch, [branch]: sha },
-        last_relevant_diff_hash_by_branch: nextHashes,
+    config = {
+      ...config,
+      last_processed_sha_by_branch: { ...config.last_processed_sha_by_branch, [branch]: sha },
+      last_relevant_diff_hash_by_branch: nextHashes,
+    };
+    await writeConfig(config, cwd);
+  }
+
+  async function setSharedFilesHash(hash: string): Promise<void> {
+    config = {
+      ...config,
+      last_shared_files_hash_by_branch: {
+        ...config.last_shared_files_hash_by_branch,
+        [branch]: hash,
       },
-      cwd,
-    );
+    };
+    await writeConfig(config, cwd);
   }
 
   if (!lastProcessedSha) {
@@ -148,12 +264,27 @@ export async function runStopCheck(
   // "same commit" does NOT mean "nothing to check" — it would otherwise permanently miss
   // real uncommitted changes until the next commit.
   const changedFiles = await getChangedFilesSince(lastProcessedSha, { cwd });
+
+  const sharedFilesResult = await autoPushChangedSharedFiles(
+    cwd,
+    config,
+    branch,
+    changedFiles,
+    publishSharedFiles,
+  );
+  if (sharedFilesResult.newHash) {
+    await setSharedFilesHash(sharedFilesResult.newHash);
+  }
+
   const globs = config.integration_relevant_globs ?? DEFAULT_RELEVANT_GLOBS;
   const relevantFiles = filterRelevantFiles(changedFiles, globs);
 
   if (relevantFiles.length === 0) {
     await setBaseline(currentSha, null);
-    return { decision: 'allow', message: 'no integration-relevant changes.' };
+    return {
+      decision: 'allow',
+      message: `no integration-relevant changes.${sharedFilesResult.message}`,
+    };
   }
 
   const diff = await buildDiffText(cwd, lastProcessedSha, relevantFiles);
@@ -162,8 +293,7 @@ export async function runStopCheck(
   if (diffHash === config.last_relevant_diff_hash_by_branch[branch]) {
     return {
       decision: 'allow',
-      message:
-        'integration-relevant changes already processed (nothing new since last check), skipping.',
+      message: `integration-relevant changes already processed (nothing new since last check), skipping.${sharedFilesResult.message}`,
     };
   }
 
@@ -173,8 +303,7 @@ export async function runStopCheck(
     // meaning the next normal turn's Stop hook will pick this change up.
     return {
       decision: 'allow',
-      message:
-        'new integration-relevant changes found, but a stop-hook continuation is already in progress — deferring to the next turn to avoid a loop.',
+      message: `new integration-relevant changes found, but a stop-hook continuation is already in progress — deferring to the next turn to avoid a loop.${sharedFilesResult.message}`,
     };
   }
 
@@ -185,7 +314,7 @@ export async function runStopCheck(
 
   return {
     decision: 'block',
-    message: `${relevantFiles.length} integration-relevant file(s) changed on branch "${branch}" — asking the current Claude session to update .pit/INTEGRATION.md.`,
+    message: `${relevantFiles.length} integration-relevant file(s) changed on branch "${branch}" — asking the current Claude session to update .pit/INTEGRATION.md.${sharedFilesResult.message}`,
     reason: buildReason(
       relevantFiles.map((f) => f.path),
       diff,
