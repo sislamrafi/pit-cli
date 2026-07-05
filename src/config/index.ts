@@ -70,6 +70,7 @@ export function createDefaultConfig(input: {
     server_url: null,
     created_at: new Date().toISOString(),
     last_processed_sha_by_branch: lastProcessedShaByBranch,
+    last_relevant_diff_hash_by_branch: {},
   };
 }
 

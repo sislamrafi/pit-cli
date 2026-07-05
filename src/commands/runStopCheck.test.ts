@@ -128,6 +128,75 @@ describe('runStopCheck', () => {
     expect(config.last_processed_sha_by_branch[BRANCH]).toBe(baselineSha as string);
   });
 
+  test('detects an uncommitted relevant change even when HEAD has not moved since last check', async () => {
+    const baselineSha = await getCurrentCommitSha({ cwd: repoDir });
+    await writeConfig(
+      createDefaultConfig({
+        subprojectName: 'svc',
+        initialBranch: BRANCH,
+        initialSha: baselineSha,
+      }),
+      repoDir,
+    );
+
+    // First check: nothing changed yet, baseline gets confirmed (still same HEAD).
+    const noopInvoke = mock<() => Promise<ClaudeInvocationResult>>(() =>
+      Promise.resolve({ exitCode: 0, stderr: '' }),
+    );
+    await runStopCheck(repoDir, noopInvoke);
+    expect(noopInvoke).not.toHaveBeenCalled();
+
+    // Now make an uncommitted (never git-added) change — HEAD still hasn't moved.
+    await mkdir(join(repoDir, 'routes'), { recursive: true });
+    await writeFile(join(repoDir, 'routes', 'users.ts'), 'export const route = "/users";', 'utf-8');
+
+    const invokeClaude = mock<(prompt: string) => Promise<ClaudeInvocationResult>>(() =>
+      Promise.resolve({ exitCode: 0, stderr: '' }),
+    );
+    await runStopCheck(repoDir, invokeClaude);
+
+    expect(invokeClaude).toHaveBeenCalledTimes(1);
+    const [prompt] = invokeClaude.mock.calls[0] ?? [];
+    expect(prompt).toContain('routes/users.ts');
+    expect(prompt).toContain('export const route = "/users"');
+  });
+
+  test('does not re-invoke claude for the same unchanged uncommitted diff on the next check', async () => {
+    const baselineSha = await getCurrentCommitSha({ cwd: repoDir });
+    await writeConfig(
+      createDefaultConfig({
+        subprojectName: 'svc',
+        initialBranch: BRANCH,
+        initialSha: baselineSha,
+      }),
+      repoDir,
+    );
+    await runStopCheck(repoDir, () => Promise.resolve({ exitCode: 0, stderr: '' }));
+
+    await mkdir(join(repoDir, 'routes'), { recursive: true });
+    await writeFile(join(repoDir, 'routes', 'users.ts'), 'export const route = "/users";', 'utf-8');
+
+    const invokeClaude = mock<() => Promise<ClaudeInvocationResult>>(() =>
+      Promise.resolve({ exitCode: 0, stderr: '' }),
+    );
+    await runStopCheck(repoDir, invokeClaude);
+    expect(invokeClaude).toHaveBeenCalledTimes(1);
+
+    // Nothing further changed (same uncommitted content, HEAD still hasn't moved) — a second
+    // Stop hook run (e.g. an unrelated turn) must not re-invoke claude for the same diff.
+    await runStopCheck(repoDir, invokeClaude);
+    expect(invokeClaude).toHaveBeenCalledTimes(1);
+
+    // But editing the file further produces a genuinely new diff, so it should re-invoke.
+    await writeFile(
+      join(repoDir, 'routes', 'users.ts'),
+      'export const route = "/users"; export const other = "/other";',
+      'utf-8',
+    );
+    await runStopCheck(repoDir, invokeClaude);
+    expect(invokeClaude).toHaveBeenCalledTimes(2);
+  });
+
   test('tracks separate baselines per branch', async () => {
     const baselineSha = await getCurrentCommitSha({ cwd: repoDir });
     await writeConfig(

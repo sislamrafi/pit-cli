@@ -83,7 +83,7 @@ export async function getCurrentCommitSha(options?: GitUtilsOptions): Promise<st
 }
 
 export type ChangedFileStatus =
-  'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'unmerged' | 'unknown';
+  'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'unmerged' | 'unknown' | 'untracked';
 
 export interface ChangedFile {
   path: string;
@@ -113,9 +113,11 @@ function parseStatusCode(code: string): ChangedFileStatus {
  * Files changed between `sinceSha` and the current working tree (committed and
  * uncommitted), since the future Stop-hook check needs to see in-progress edits too.
  *
- * Includes untracked files (via a separate `git ls-files` pass) as `added` — `git diff`
- * alone never reports files that haven't been `git add`ed yet, which would otherwise make
- * a brand new file Claude just created invisible to this check.
+ * Includes untracked files (via a separate `git ls-files` pass) with status `untracked` —
+ * `git diff` alone never reports files that haven't been `git add`ed yet (a brand new file
+ * Claude just created would otherwise be invisible to this check), and it never shows their
+ * content either even when explicitly pathspec'd, so callers needing the actual new content
+ * must read `untracked` files directly rather than relying on a git diff for them.
  */
 export async function getChangedFilesSince(
   sinceSha: string,
@@ -140,7 +142,7 @@ export async function getChangedFilesSince(
     ? untrackedOutput
         .split('\n')
         .filter((line) => line.length > 0)
-        .map((path) => ({ path, status: 'added' as const }))
+        .map((path) => ({ path, status: 'untracked' as const }))
     : [];
 
   return [...tracked, ...untracked];

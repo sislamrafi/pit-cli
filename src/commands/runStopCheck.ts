@@ -1,7 +1,15 @@
 import { execa } from 'execa';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { Command } from 'commander';
 import { configExists, readConfig, writeConfig } from '../config/index.js';
-import { getCurrentBranch, getCurrentCommitSha, getChangedFilesSince } from '../git/index.js';
+import {
+  getCurrentBranch,
+  getCurrentCommitSha,
+  getChangedFilesSince,
+  type ChangedFile,
+} from '../git/index.js';
 import { DEFAULT_RELEVANT_GLOBS, filterRelevantFiles } from '../integration/relevantFiles.js';
 
 const MAX_DIFF_CHARS = 8000;
@@ -60,6 +68,48 @@ async function defaultInvokeClaude(prompt: string, cwd: string): Promise<ClaudeI
   return { exitCode: result.exitCode, stderr: result.stderr, summary };
 }
 
+/**
+ * Builds the diff text sent to Claude, covering both tracked changes (via `git diff`, which
+ * shows content for added/modified/deleted/renamed tracked files) and untracked new files
+ * (read directly, since `git diff` never shows untracked file content even when explicitly
+ * pathspec'd to them).
+ */
+async function buildDiffText(
+  cwd: string,
+  lastProcessedSha: string,
+  relevantFiles: ChangedFile[],
+): Promise<string> {
+  const trackedPaths = relevantFiles.filter((f) => f.status !== 'untracked').map((f) => f.path);
+  let trackedDiff = '';
+  if (trackedPaths.length > 0) {
+    const diffResult = await execa('git', ['diff', lastProcessedSha, '--', ...trackedPaths], {
+      cwd,
+      reject: false,
+    });
+    trackedDiff = diffResult.stdout;
+  }
+
+  const untrackedFiles = relevantFiles.filter((f) => f.status === 'untracked');
+  const untrackedBlocks = await Promise.all(
+    untrackedFiles.map(async (f) => {
+      const content = await readFile(join(cwd, f.path), 'utf-8').catch(
+        () => '(unable to read file)',
+      );
+      return `--- New file: ${f.path} ---\n${content}`;
+    }),
+  );
+
+  return [trackedDiff, ...untrackedBlocks].filter(Boolean).join('\n\n').slice(0, MAX_DIFF_CHARS);
+}
+
+function hashRelevantDiff(relevantFiles: ChangedFile[], diffText: string): string {
+  const fingerprint = relevantFiles
+    .map((f) => `${f.status}:${f.path}`)
+    .sort()
+    .join('\n');
+  return createHash('sha256').update(fingerprint).update('\0').update(diffText).digest('hex');
+}
+
 function buildPrompt(changedPaths: string[], diff: string): string {
   return [
     `The following files changed: ${changedPaths.join(', ')}.`,
@@ -103,37 +153,53 @@ export async function runStopCheck(
 
   const lastProcessedSha = config.last_processed_sha_by_branch[branch];
 
-  async function setBaseline(sha: string): Promise<void> {
+  async function setBaseline(sha: string, relevantDiffHash: string | null): Promise<void> {
+    const nextHashes = { ...config.last_relevant_diff_hash_by_branch };
+    if (relevantDiffHash === null) {
+      delete nextHashes[branch];
+    } else {
+      nextHashes[branch] = relevantDiffHash;
+    }
     await writeConfig(
       {
         ...config,
         last_processed_sha_by_branch: { ...config.last_processed_sha_by_branch, [branch]: sha },
+        last_relevant_diff_hash_by_branch: nextHashes,
       },
       cwd,
     );
   }
 
   if (!lastProcessedSha) {
-    await setBaseline(currentSha);
+    await setBaseline(currentSha, null);
     console.error(
       `pit run-stop-check: no prior baseline on branch "${branch}" — recorded current HEAD, nothing to check yet.`,
     );
     return;
   }
 
-  if (lastProcessedSha === currentSha) {
-    console.error(`pit run-stop-check: no changes since last check on branch "${branch}".`);
-    return;
-  }
-
+  // No `lastProcessedSha === currentSha` short-circuit here: HEAD often doesn't move between
+  // Stop hook runs (a lot of real work happens as uncommitted edits across many turns), so
+  // "same commit" does NOT mean "nothing to check" — it would otherwise permanently miss
+  // real uncommitted changes until the next commit.
   const changedFiles = await getChangedFilesSince(lastProcessedSha, { cwd });
   const globs = config.integration_relevant_globs ?? DEFAULT_RELEVANT_GLOBS;
   const relevantFiles = filterRelevantFiles(changedFiles, globs);
 
   if (relevantFiles.length === 0) {
-    await setBaseline(currentSha);
+    await setBaseline(currentSha, null);
     console.error(
       'pit run-stop-check: no integration-relevant changes, skipping Claude invocation.',
+    );
+    return;
+  }
+
+  const diff = await buildDiffText(cwd, lastProcessedSha, relevantFiles);
+  const diffHash = hashRelevantDiff(relevantFiles, diff);
+
+  if (diffHash === config.last_relevant_diff_hash_by_branch[branch]) {
+    console.error(
+      'pit run-stop-check: integration-relevant changes already processed (nothing new since last check), skipping.',
     );
     return;
   }
@@ -142,12 +208,6 @@ export async function runStopCheck(
     `pit run-stop-check: ${relevantFiles.length} integration-relevant file(s) changed on branch "${branch}", invoking Claude to update .pit/INTEGRATION.md...`,
   );
 
-  const diffResult = await execa(
-    'git',
-    ['diff', lastProcessedSha, '--', ...relevantFiles.map((f) => f.path)],
-    { cwd, reject: false },
-  );
-  const diff = diffResult.stdout.slice(0, MAX_DIFF_CHARS);
   const prompt = buildPrompt(
     relevantFiles.map((f) => f.path),
     diff,
@@ -156,7 +216,7 @@ export async function runStopCheck(
   const result = await invokeClaude(prompt, cwd);
 
   if (result.exitCode === 0) {
-    await setBaseline(currentSha);
+    await setBaseline(currentSha, diffHash);
     console.error(
       `pit run-stop-check: .pit/INTEGRATION.md update requested.${result.summary ? ` Claude: ${result.summary}` : ''}`,
     );
