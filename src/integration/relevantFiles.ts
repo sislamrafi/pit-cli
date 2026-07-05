@@ -10,6 +10,15 @@ export const DEFAULT_RELEVANT_GLOBS = [
   'openapi.*',
   '**/*.env.example',
   '**/config.example.*',
+  // Many small services (a FastAPI/Flask app, a single-file Express server) define their
+  // whole public API directly in one root entrypoint rather than a routes/ or api/ folder.
+  'main.py',
+  'app.py',
+  'server.py',
+  'index.js',
+  'index.ts',
+  'server.js',
+  'server.ts',
 ];
 
 export function filterRelevantFiles(

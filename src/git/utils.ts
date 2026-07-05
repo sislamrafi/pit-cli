@@ -112,23 +112,36 @@ function parseStatusCode(code: string): ChangedFileStatus {
 /**
  * Files changed between `sinceSha` and the current working tree (committed and
  * uncommitted), since the future Stop-hook check needs to see in-progress edits too.
+ *
+ * Includes untracked files (via a separate `git ls-files` pass) as `added` — `git diff`
+ * alone never reports files that haven't been `git add`ed yet, which would otherwise make
+ * a brand new file Claude just created invisible to this check.
  */
 export async function getChangedFilesSince(
   sinceSha: string,
   options?: GitUtilsOptions,
 ): Promise<ChangedFile[]> {
-  const output = await runGit(['diff', '--name-status', sinceSha], options);
-  if (!output) {
-    return [];
-  }
-  return output
-    .split('\n')
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const [code, ...pathParts] = line.split('\t');
-      return {
-        path: pathParts[pathParts.length - 1] ?? '',
-        status: parseStatusCode(code ?? ''),
-      };
-    });
+  const diffOutput = await runGit(['diff', '--name-status', sinceSha], options);
+  const tracked: ChangedFile[] = diffOutput
+    ? diffOutput
+        .split('\n')
+        .filter((line) => line.length > 0)
+        .map((line) => {
+          const [code, ...pathParts] = line.split('\t');
+          return {
+            path: pathParts[pathParts.length - 1] ?? '',
+            status: parseStatusCode(code ?? ''),
+          };
+        })
+    : [];
+
+  const untrackedOutput = await runGit(['ls-files', '--others', '--exclude-standard'], options);
+  const untracked: ChangedFile[] = untrackedOutput
+    ? untrackedOutput
+        .split('\n')
+        .filter((line) => line.length > 0)
+        .map((path) => ({ path, status: 'added' as const }))
+    : [];
+
+  return [...tracked, ...untracked];
 }

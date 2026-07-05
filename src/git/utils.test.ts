@@ -137,4 +137,16 @@ describe('getChangedFilesSince', () => {
     const changed = await getChangedFilesSince(sha as string, { cwd: repoDir });
     expect(changed).toEqual([]);
   });
+
+  test('includes untracked (never git-added) files as added', async () => {
+    await writeFile(join(repoDir, 'a.txt'), 'a');
+    await git(['add', '.'], repoDir);
+    await git(['commit', '-q', '-m', 'first'], repoDir);
+    const sha = await getCurrentCommitSha({ cwd: repoDir });
+
+    await writeFile(join(repoDir, 'main.py'), 'print("hello")');
+
+    const changed = await getChangedFilesSince(sha as string, { cwd: repoDir });
+    expect(changed).toEqual([{ path: 'main.py', status: 'added' }]);
+  });
 });

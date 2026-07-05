@@ -17,6 +17,13 @@ describe('filterRelevantFiles', () => {
       file('openapi.yaml'),
       file('config.example.json'),
       file('service.env.example'),
+      file('main.py'),
+      file('app.py'),
+      file('server.py'),
+      file('index.js'),
+      file('index.ts'),
+      file('server.js'),
+      file('server.ts'),
     ];
     const matched = filterRelevantFiles(files, DEFAULT_RELEVANT_GLOBS);
     expect(matched).toHaveLength(files.length);
