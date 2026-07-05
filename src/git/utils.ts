@@ -147,3 +147,72 @@ export async function getChangedFilesSince(
 
   return [...tracked, ...untracked];
 }
+
+export async function getGitConfigValue(
+  key: string,
+  options?: GitUtilsOptions,
+): Promise<string | null> {
+  const result = await execa('git', ['config', '--get', key], {
+    cwd: options?.cwd,
+    reject: false,
+  });
+  if (result.exitCode !== 0) {
+    return null;
+  }
+  const value = result.stdout.trim();
+  return value.length > 0 ? value : null;
+}
+
+export interface GitIdentity {
+  userName: string | null;
+  userEmail: string | null;
+}
+
+export async function getGitIdentity(options?: GitUtilsOptions): Promise<GitIdentity> {
+  return {
+    userName: await getGitConfigValue('user.name', options),
+    userEmail: await getGitConfigValue('user.email', options),
+  };
+}
+
+export interface ParsedRemote {
+  host: string;
+  owner: string;
+  repo: string;
+}
+
+/**
+ * Parses the common git remote URL shapes into host/owner/repo:
+ *   git@github.com:owner/repo.git
+ *   https://github.com/owner/repo(.git)
+ *   ssh://git@github.com/owner/repo.git
+ */
+export function parseGitRemoteUrl(url: string): ParsedRemote | null {
+  const scp = url.match(/^(?:[\w.-]+@)?([\w.-]+):([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+  if (scp && !url.includes('://')) {
+    return { host: scp[1] ?? '', owner: scp[2] ?? '', repo: scp[3] ?? '' };
+  }
+  const web = url.match(
+    /^[a-z+]+:\/\/(?:[\w.-]+@)?([\w.-]+)(?::\d+)?\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/,
+  );
+  if (web) {
+    return { host: web[1] ?? '', owner: web[2] ?? '', repo: web[3] ?? '' };
+  }
+  return null;
+}
+
+export interface RepoInfo {
+  remoteUrl: string | null;
+  parsed: ParsedRemote | null;
+  identity: GitIdentity;
+}
+
+/** Everything worth knowing about the current repo for registering it with the PIT server. */
+export async function getRepoInfo(options?: GitUtilsOptions): Promise<RepoInfo> {
+  const remoteUrl = await getRemoteUrl('origin', options);
+  return {
+    remoteUrl,
+    parsed: remoteUrl ? parseGitRemoteUrl(remoteUrl) : null,
+    identity: await getGitIdentity(options),
+  };
+}

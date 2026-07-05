@@ -85,7 +85,8 @@ function buildReason(changedPaths: string[], diff: string): string {
     'events, auth, or required config shown above. Keep the existing document structure and',
     'only change sections that are actually affected. Do not modify any other files. If',
     'nothing about how other services integrate with this project actually changed, say so',
-    'and stop without editing.',
+    'and stop without editing. If you did update the doc and this repo is connected to a PIT',
+    'server (`pit status` shows a project), also run `pit push` to publish the new version.',
   ].join('\n');
 }
 

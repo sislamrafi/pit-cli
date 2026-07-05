@@ -11,7 +11,7 @@ export const pitConfigSchema = z.object({
    * would produce spurious "changed" diffs or silently skip real ones. A branch with no entry
    * yet has no baseline.
    */
-  last_processed_sha_by_branch: z.record(z.string(), z.string()),
+  last_processed_sha_by_branch: z.record(z.string(), z.string()).default({}),
   /**
    * Hash of the last integration-relevant diff (tracked + untracked content) that was already
    * sent to Claude, keyed by branch. HEAD often doesn't move between Stop hook runs — a lot of
@@ -20,9 +20,23 @@ export const pitConfigSchema = z.object({
    * ask again." This hash is what actually prevents re-invoking Claude on unchanged uncommitted
    * content on every single turn.
    */
-  last_relevant_diff_hash_by_branch: z.record(z.string(), z.string()),
+  last_relevant_diff_hash_by_branch: z.record(z.string(), z.string()).default({}),
   /** Overrides the built-in "integration-relevant" glob list, if the user wants to customize it. */
   integration_relevant_globs: z.array(z.string()).optional(),
+
+  // --- server linkage (set by `pit connect`) ---------------------------------
+  project_slug: z.string().optional(),
+  subproject_id: z.string().optional(),
+  subproject_slug: z.string().optional(),
+
+  // --- branch tracking --------------------------------------------------------
+  /**
+   * `auto`: the PIT branch always follows whatever git branch is checked out (the default).
+   * `manual`: the user hard-switched with `pit branch <name>` — git branch changes no longer
+   * move the PIT branch until they run `pit branch --auto` to re-link.
+   */
+  branch_mode: z.enum(['auto', 'manual']).default('auto'),
+  manual_branch: z.string().optional(),
 });
 
 export type PitConfig = z.infer<typeof pitConfigSchema>;

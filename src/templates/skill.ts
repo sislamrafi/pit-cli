@@ -5,17 +5,28 @@ description: Use when connecting this project to another service, writing integr
 
 # pit-integration
 
-Before writing code that calls another service, run:
+## Reading other services' contracts (before writing integration code)
 
-\`\`\`
-pit context pull --for <subproject-name>
-\`\`\`
+1. Run \`pit pull\` to sync the latest integration docs of every sibling subproject in this
+   PIT project into \`.pit/cache/\`. If it says the repo isn't connected, ask the user to run
+   \`pit login\` and \`pit connect --project <slug>\` first.
+2. Read \`.pit/cache/INDEX.md\` — one line per subproject with a short description of what it
+   does. This is cheap to read and enough to decide what's relevant.
+3. Open ONLY the \`.pit/cache/<slug>.md\` files relevant to the integration you're writing,
+   and follow their API routes, request/response shapes, auth, and config contracts exactly.
+   Do not guess a sibling service's API when a cached doc exists for it.
 
-Then read \`.pit/cache/<subproject-name>.md\` for that service's current API, events, auth, and
-config contract before writing integration code.
+## After changing this service's own public surface
 
-After changing this service's own public API, events, or required config: do **not** edit
-\`.pit/INTEGRATION.md\` yourself. \`pit run-stop-check\` (wired up via the Stop hook) will detect
-the change and update it automatically once this turn ends. Editing it directly here would race
-with that hook and could double-write or conflict.
+Do **not** edit \`.pit/INTEGRATION.md\` yourself — the PIT Stop hook detects the change and
+updates it automatically at the end of the turn. After it has been updated, publish it for
+other teams by running \`pit push\` (skip if the repo isn't connected to a PIT server).
+
+## Notes
+
+- \`pit init\` requires the repo to already be a git repository. If \`git init\` has never been
+  run here, do that first (ask the user if unsure).
+- \`pit status\` shows the current PIT branch, sync state, and pending integration changes.
+- PIT follows the checked-out git branch by default; \`pit branch <name>\` hard-switches it and
+  \`pit branch --auto\` re-links it to git.
 `;

@@ -10,6 +10,8 @@ import {
   getCurrentBranch,
   getCurrentCommitSha,
   getChangedFilesSince,
+  getGitIdentity,
+  parseGitRemoteUrl,
 } from './utils.js';
 
 let repoDir: string;
@@ -148,5 +150,48 @@ describe('getChangedFilesSince', () => {
 
     const changed = await getChangedFilesSince(sha as string, { cwd: repoDir });
     expect(changed).toEqual([{ path: 'main.py', status: 'untracked' }]);
+  });
+});
+
+describe('parseGitRemoteUrl', () => {
+  test('parses scp-style ssh remotes', () => {
+    expect(parseGitRemoteUrl('git@github.com:me/my-repo.git')).toEqual({
+      host: 'github.com',
+      owner: 'me',
+      repo: 'my-repo',
+    });
+  });
+
+  test('parses https remotes with and without .git', () => {
+    expect(parseGitRemoteUrl('https://github.com/me/my-repo.git')).toEqual({
+      host: 'github.com',
+      owner: 'me',
+      repo: 'my-repo',
+    });
+    expect(parseGitRemoteUrl('https://gitlab.com/team/service')).toEqual({
+      host: 'gitlab.com',
+      owner: 'team',
+      repo: 'service',
+    });
+  });
+
+  test('parses ssh:// remotes', () => {
+    expect(parseGitRemoteUrl('ssh://git@github.com/me/repo.git')).toEqual({
+      host: 'github.com',
+      owner: 'me',
+      repo: 'repo',
+    });
+  });
+
+  test('returns null for unrecognized shapes', () => {
+    expect(parseGitRemoteUrl('not a url')).toBeNull();
+  });
+});
+
+describe('getGitIdentity', () => {
+  test('reads the repo git user config', async () => {
+    const identity = await getGitIdentity({ cwd: repoDir });
+    expect(identity.userName).toBe('Test');
+    expect(identity.userEmail).toBe('test@example.com');
   });
 });

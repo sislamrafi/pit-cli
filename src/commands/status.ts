@@ -2,6 +2,7 @@ import type { Command } from 'commander';
 import { configExists, readConfig } from '../config/index.js';
 import { getCurrentBranch, getCurrentCommitSha, getChangedFilesSince } from '../git/index.js';
 import { DEFAULT_RELEVANT_GLOBS, filterRelevantFiles } from '../integration/relevantFiles.js';
+import { resolvePitBranch } from '../integration/branch.js';
 import { buildDiffText, hashRelevantDiff } from './runStopCheck.js';
 
 export function registerStatusCommand(program: Command): void {
@@ -24,9 +25,18 @@ export async function runStatus(cwd: string): Promise<void> {
   const currentSha = await getCurrentCommitSha({ cwd });
   const branch = await getCurrentBranch({ cwd });
   const lastProcessedSha = branch ? config.last_processed_sha_by_branch[branch] : undefined;
+  const pitBranch = await resolvePitBranch(cwd, config);
 
   console.log(`Subproject:            ${config.subproject_name}`);
-  console.log(`Branch:                ${branch ?? '(detached HEAD)'}`);
+  if (config.project_slug) {
+    console.log(`Project:               ${config.project_slug} (as "${config.subproject_slug}")`);
+  } else {
+    console.log(`Project:               (not connected — run \`pit connect --project <slug>\`)`);
+  }
+  console.log(
+    `PIT branch:            ${pitBranch} (${config.branch_mode === 'manual' ? 'manual' : 'auto — follows git'})`,
+  );
+  console.log(`Git branch:            ${branch ?? '(detached HEAD)'}`);
   console.log(`Last processed commit: ${lastProcessedSha ?? '(none yet)'}`);
   console.log(`Current HEAD:          ${currentSha ?? '(no commits)'}`);
 
