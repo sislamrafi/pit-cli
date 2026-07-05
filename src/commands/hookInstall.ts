@@ -1,10 +1,35 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { Command } from 'commander';
 import { pathExists } from '../fs-utils.js';
 import { PIT_INTEGRATION_SKILL } from '../templates/skill.js';
 
 export const STOP_HOOK_COMMAND = 'pit run-stop-check';
+
+/**
+ * Recognizes any variant of the pit stop-check command — bare (`pit run-stop-check`) or an
+ * absolute path (`/Users/x/.bun/bin/pit run-stop-check`) — so install can find and replace
+ * its own earlier entries without ever touching hooks owned by other tools.
+ */
+export function isPitStopHookCommand(command: string): boolean {
+  return /(^|[/\\])pit(\.exe)? run-stop-check$/.test(command) || command === STOP_HOOK_COMMAND;
+}
+
+/**
+ * The command to write into settings.json. Uses the absolute path of the currently running
+ * pit executable when available: hooks fired from a GUI-launched host (e.g. the Claude Code
+ * VS Code extension) often run with a minimal PATH that doesn't include where pit was
+ * installed, so a bare `pit` would fail with "command not found" there.
+ */
+export function resolveStopHookCommand(): string {
+  const exe = process.execPath;
+  if (basename(exe).startsWith('pit')) {
+    return `${exe} run-stop-check`;
+  }
+  // Not running as the compiled binary (e.g. `bun run src/index.ts` during development) —
+  // fall back to relying on PATH.
+  return STOP_HOOK_COMMAND;
+}
 
 interface CommandHook {
   type: string;
@@ -21,20 +46,26 @@ export interface ClaudeSettings {
   [key: string]: unknown;
 }
 
-export function mergeStopHook(settings: ClaudeSettings): ClaudeSettings {
+export function mergeStopHook(
+  settings: ClaudeSettings,
+  command: string = STOP_HOOK_COMMAND,
+): ClaudeSettings {
   const stopEntries = settings.hooks?.Stop ?? [];
-  const alreadyInstalled = stopEntries.some((entry) =>
-    entry.hooks.some((hook) => hook.command === STOP_HOOK_COMMAND),
-  );
-  if (alreadyInstalled) {
-    return settings;
-  }
+
+  // Drop any earlier pit-owned entries (they may point at a stale binary path), keep
+  // everything else untouched, then append the current command.
+  const withoutPit = stopEntries
+    .map((entry) => ({
+      ...entry,
+      hooks: entry.hooks.filter((hook) => !isPitStopHookCommand(hook.command)),
+    }))
+    .filter((entry) => entry.hooks.length > 0);
 
   return {
     ...settings,
     hooks: {
       ...settings.hooks,
-      Stop: [...stopEntries, { hooks: [{ type: 'command', command: STOP_HOOK_COMMAND }] }],
+      Stop: [...withoutPit, { hooks: [{ type: 'command', command }] }],
     },
   };
 }
@@ -56,7 +87,7 @@ export async function installHook(cwd: string): Promise<void> {
     }
   }
 
-  const merged = mergeStopHook(settings);
+  const merged = mergeStopHook(settings, resolveStopHookCommand());
   await writeFile(settingsPath, JSON.stringify(merged, null, 2) + '\n', 'utf-8');
 
   const skillDir = join(claudeDir, 'skills', 'pit-integration');

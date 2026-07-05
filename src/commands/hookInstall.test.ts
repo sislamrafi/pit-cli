@@ -1,5 +1,26 @@
 import { describe, expect, test } from 'bun:test';
-import { mergeStopHook, STOP_HOOK_COMMAND, type ClaudeSettings } from './hookInstall.js';
+import {
+  mergeStopHook,
+  isPitStopHookCommand,
+  STOP_HOOK_COMMAND,
+  type ClaudeSettings,
+} from './hookInstall.js';
+
+describe('isPitStopHookCommand', () => {
+  test('matches the bare command', () => {
+    expect(isPitStopHookCommand('pit run-stop-check')).toBe(true);
+  });
+
+  test('matches an absolute-path command', () => {
+    expect(isPitStopHookCommand('/Users/x/.bun/bin/pit run-stop-check')).toBe(true);
+    expect(isPitStopHookCommand('C:\\tools\\pit.exe run-stop-check')).toBe(true);
+  });
+
+  test('does not match other tools', () => {
+    expect(isPitStopHookCommand('some-other-tool check')).toBe(false);
+    expect(isPitStopHookCommand('cockpit run-stop-check')).toBe(false);
+  });
+});
 
 describe('mergeStopHook', () => {
   test('adds a Stop hook entry to empty settings', () => {
@@ -30,17 +51,19 @@ describe('mergeStopHook', () => {
     expect(twice.hooks?.Stop).toHaveLength(1);
   });
 
-  test('does not duplicate when another Stop entry with the same command already exists', () => {
+  test('replaces a stale pit entry (e.g. old binary path) instead of duplicating', () => {
     const existing: ClaudeSettings = {
       hooks: {
-        Stop: [{ hooks: [{ type: 'command', command: STOP_HOOK_COMMAND }] }],
+        Stop: [{ hooks: [{ type: 'command', command: '/old/location/pit run-stop-check' }] }],
       },
     };
-    const result = mergeStopHook(existing);
-    expect(result.hooks?.Stop).toHaveLength(1);
+    const result = mergeStopHook(existing, '/new/location/pit run-stop-check');
+    expect(result.hooks?.Stop).toEqual([
+      { hooks: [{ type: 'command', command: '/new/location/pit run-stop-check' }] },
+    ]);
   });
 
-  test('preserves other existing Stop hooks alongside the new one', () => {
+  test("preserves other tools' existing Stop hooks alongside pit's", () => {
     const existing: ClaudeSettings = {
       hooks: {
         Stop: [{ hooks: [{ type: 'command', command: 'some-other-tool check' }] }],
@@ -48,5 +71,6 @@ describe('mergeStopHook', () => {
     };
     const result = mergeStopHook(existing);
     expect(result.hooks?.Stop).toHaveLength(2);
+    expect(result.hooks?.Stop?.[0]?.hooks[0]?.command).toBe('some-other-tool check');
   });
 });

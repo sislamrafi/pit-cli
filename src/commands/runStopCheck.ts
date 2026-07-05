@@ -14,62 +14,24 @@ import { DEFAULT_RELEVANT_GLOBS, filterRelevantFiles } from '../integration/rele
 
 const MAX_DIFF_CHARS = 8000;
 
-export interface ClaudeInvocationResult {
-  exitCode: number;
-  stderr: string;
-  /** Short human-readable summary of what Claude actually did, for stderr diagnostics. */
-  summary?: string;
-}
-
-export type InvokeClaude = (prompt: string, cwd: string) => Promise<ClaudeInvocationResult>;
-
-const MAX_SUMMARY_CHARS = 500;
-
-async function defaultInvokeClaude(prompt: string, cwd: string): Promise<ClaudeInvocationResult> {
-  // --permission-mode acceptEdits: `claude -p` runs with no one present to answer a permission
-  // prompt, so without this it silently declines Edit/Write and still exits 0 — this is the
-  // actual mechanism, not a bug elsewhere, if INTEGRATION.md doesn't get updated.
-  // --disallowedTools scopes it to file edits only, not arbitrary shell/network access.
-  // --output-format json lets us surface what Claude actually did, for diagnostics.
-  const result = await execa(
-    'claude',
-    [
-      '-p',
-      prompt,
-      '--permission-mode',
-      'acceptEdits',
-      '--disallowedTools',
-      'Bash,WebFetch,WebSearch',
-      '--output-format',
-      'json',
-    ],
-    { cwd, reject: false },
-  );
-
-  if (result.exitCode === undefined) {
-    // execa couldn't even spawn the process — most commonly, the `claude` CLI isn't installed
-    // or isn't on PATH in the environment the Stop hook runs in.
-    return {
-      exitCode: 1,
-      stderr: `failed to run "claude" — is the Claude Code CLI installed and on PATH? (${result.shortMessage})`,
-    };
-  }
-
-  let summary = result.stdout.slice(0, MAX_SUMMARY_CHARS);
-  try {
-    const parsed = JSON.parse(result.stdout) as { result?: string };
-    if (typeof parsed.result === 'string') {
-      summary = parsed.result.slice(0, MAX_SUMMARY_CHARS);
-    }
-  } catch {
-    // Non-JSON output (unexpected CLI version/output-format) — fall back to raw stdout above.
-  }
-
-  return { exitCode: result.exitCode, stderr: result.stderr, summary };
+/** The subset of the Stop hook's stdin JSON payload that this check cares about. */
+export interface StopHookInput {
+  /** True when this Stop event is itself the end of a continuation a Stop hook forced. */
+  stop_hook_active?: boolean;
 }
 
 /**
- * Builds the diff text sent to Claude, covering both tracked changes (via `git diff`, which
+ * What run-stop-check decided, expressed in the Claude Code Stop hook contract:
+ * `allow` lets the session stop normally; `block` makes the ALREADY-RUNNING Claude session
+ * (CLI or VS Code extension — whichever fired the hook) continue and act on `reason`.
+ * This is why no separate `claude` binary is needed: the session that just finished the
+ * turn does the INTEGRATION.md update itself.
+ */
+export type StopCheckOutcome =
+  { decision: 'allow'; message: string } | { decision: 'block'; reason: string; message: string };
+
+/**
+ * Builds the diff text shown to Claude, covering both tracked changes (via `git diff`, which
  * shows content for added/modified/deleted/renamed tracked files) and untracked new files
  * (read directly, since `git diff` never shows untracked file content even when explicitly
  * pathspec'd to them).
@@ -110,44 +72,46 @@ export function hashRelevantDiff(relevantFiles: ChangedFile[], diffText: string)
   return createHash('sha256').update(fingerprint).update('\0').update(diffText).digest('hex');
 }
 
-function buildPrompt(changedPaths: string[], diff: string): string {
+function buildReason(changedPaths: string[], diff: string): string {
   return [
-    `The following files changed: ${changedPaths.join(', ')}.`,
+    `PIT: integration-relevant files changed this session: ${changedPaths.join(', ')}.`,
     '',
-    'Diff:',
+    'Diff of the changes:',
     '```diff',
     diff,
     '```',
     '',
-    'Update .pit/INTEGRATION.md to reflect any changes to public API, events, auth, or required config.',
-    'Keep the existing structure. Only change sections that are actually affected.',
+    'Before stopping, update .pit/INTEGRATION.md to reflect any changes to the public API,',
+    'events, auth, or required config shown above. Keep the existing document structure and',
+    'only change sections that are actually affected. Do not modify any other files. If',
+    'nothing about how other services integrate with this project actually changed, say so',
+    'and stop without editing.',
   ].join('\n');
 }
 
 export async function runStopCheck(
   cwd: string,
-  invokeClaude: InvokeClaude = defaultInvokeClaude,
-): Promise<void> {
+  hookInput: StopHookInput = {},
+): Promise<StopCheckOutcome> {
   if (!(await configExists(cwd))) {
-    console.error(
-      'pit run-stop-check: no .pit/config.json found, skipping (run `pit init` first).',
-    );
-    return;
+    return {
+      decision: 'allow',
+      message: 'no .pit/config.json found, skipping (run `pit init` first).',
+    };
   }
 
   const config = await readConfig(cwd);
   const currentSha = await getCurrentCommitSha({ cwd });
   if (!currentSha) {
-    console.error('pit run-stop-check: repo has no commits yet, skipping.');
-    return;
+    return { decision: 'allow', message: 'repo has no commits yet, skipping.' };
   }
 
   const currentBranch = await getCurrentBranch({ cwd });
   if (!currentBranch) {
-    console.error(
-      'pit run-stop-check: detached HEAD, skipping (no branch to track a baseline for).',
-    );
-    return;
+    return {
+      decision: 'allow',
+      message: 'detached HEAD, skipping (no branch to track a baseline for).',
+    };
   }
   const branch: string = currentBranch;
 
@@ -172,10 +136,10 @@ export async function runStopCheck(
 
   if (!lastProcessedSha) {
     await setBaseline(currentSha, null);
-    console.error(
-      `pit run-stop-check: no prior baseline on branch "${branch}" — recorded current HEAD, nothing to check yet.`,
-    );
-    return;
+    return {
+      decision: 'allow',
+      message: `no prior baseline on branch "${branch}" — recorded current HEAD, nothing to check yet.`,
+    };
   }
 
   // No `lastProcessedSha === currentSha` short-circuit here: HEAD often doesn't move between
@@ -188,42 +152,69 @@ export async function runStopCheck(
 
   if (relevantFiles.length === 0) {
     await setBaseline(currentSha, null);
-    console.error(
-      'pit run-stop-check: no integration-relevant changes, skipping Claude invocation.',
-    );
-    return;
+    return { decision: 'allow', message: 'no integration-relevant changes.' };
   }
 
   const diff = await buildDiffText(cwd, lastProcessedSha, relevantFiles);
   const diffHash = hashRelevantDiff(relevantFiles, diff);
 
   if (diffHash === config.last_relevant_diff_hash_by_branch[branch]) {
-    console.error(
-      'pit run-stop-check: integration-relevant changes already processed (nothing new since last check), skipping.',
-    );
-    return;
+    return {
+      decision: 'allow',
+      message:
+        'integration-relevant changes already processed (nothing new since last check), skipping.',
+    };
   }
 
-  console.error(
-    `pit run-stop-check: ${relevantFiles.length} integration-relevant file(s) changed on branch "${branch}", invoking Claude to update .pit/INTEGRATION.md...`,
-  );
+  if (hookInput.stop_hook_active) {
+    // This Stop event is already the end of a hook-forced continuation. Blocking again here
+    // could ping-pong the session forever, so let it stop; the recorded hash was not updated,
+    // meaning the next normal turn's Stop hook will pick this change up.
+    return {
+      decision: 'allow',
+      message:
+        'new integration-relevant changes found, but a stop-hook continuation is already in progress — deferring to the next turn to avoid a loop.',
+    };
+  }
 
-  const prompt = buildPrompt(
-    relevantFiles.map((f) => f.path),
-    diff,
-  );
+  // Record the hash BEFORE blocking: when Claude finishes updating INTEGRATION.md and stops
+  // again, the hook re-runs, recomputes the same hash, and allows the stop instead of blocking
+  // in an infinite loop.
+  await setBaseline(currentSha, diffHash);
 
-  const result = await invokeClaude(prompt, cwd);
+  return {
+    decision: 'block',
+    message: `${relevantFiles.length} integration-relevant file(s) changed on branch "${branch}" — asking the current Claude session to update .pit/INTEGRATION.md.`,
+    reason: buildReason(
+      relevantFiles.map((f) => f.path),
+      diff,
+    ),
+  };
+}
 
-  if (result.exitCode === 0) {
-    await setBaseline(currentSha, diffHash);
-    console.error(
-      `pit run-stop-check: .pit/INTEGRATION.md update requested.${result.summary ? ` Claude: ${result.summary}` : ''}`,
-    );
-  } else {
-    console.error(
-      `pit run-stop-check: claude -p failed (exit ${result.exitCode}): ${result.stderr}. Will retry on next Stop event.`,
-    );
+async function readHookInput(): Promise<StopHookInput> {
+  // Claude Code pipes the hook payload as JSON on stdin. When a human runs this command in a
+  // terminal, stdin is a TTY — don't block waiting for input that will never come.
+  if (process.stdin.isTTY) {
+    return {};
+  }
+  try {
+    let data = '';
+    for await (const chunk of process.stdin) {
+      data += String(chunk);
+    }
+    if (!data.trim()) {
+      return {};
+    }
+    const parsed: unknown = JSON.parse(data);
+    if (parsed !== null && typeof parsed === 'object' && 'stop_hook_active' in parsed) {
+      return {
+        stop_hook_active: Boolean((parsed as { stop_hook_active?: unknown }).stop_hook_active),
+      };
+    }
+    return {};
+  } catch {
+    return {};
   }
 }
 
@@ -232,6 +223,13 @@ export function registerRunStopCheckCommand(program: Command): void {
     .command('run-stop-check')
     .description('Invoked by the Claude Code Stop hook — not intended to be run manually.')
     .action(async () => {
-      await runStopCheck(process.cwd());
+      const hookInput = await readHookInput();
+      const outcome = await runStopCheck(process.cwd(), hookInput);
+      console.error(`pit run-stop-check: ${outcome.message}`);
+      if (outcome.decision === 'block') {
+        // Stop hook contract: JSON on stdout with decision "block" makes the current Claude
+        // session continue and act on `reason`. stdout must carry ONLY this JSON.
+        console.log(JSON.stringify({ decision: 'block', reason: outcome.reason }));
+      }
     });
 }
