@@ -9,13 +9,55 @@ const MAX_DIFF_CHARS = 8000;
 export interface ClaudeInvocationResult {
   exitCode: number;
   stderr: string;
+  /** Short human-readable summary of what Claude actually did, for stderr diagnostics. */
+  summary?: string;
 }
 
 export type InvokeClaude = (prompt: string, cwd: string) => Promise<ClaudeInvocationResult>;
 
+const MAX_SUMMARY_CHARS = 500;
+
 async function defaultInvokeClaude(prompt: string, cwd: string): Promise<ClaudeInvocationResult> {
-  const result = await execa('claude', ['-p', prompt], { cwd, reject: false });
-  return { exitCode: result.exitCode ?? 1, stderr: result.stderr };
+  // --permission-mode acceptEdits: `claude -p` runs with no one present to answer a permission
+  // prompt, so without this it silently declines Edit/Write and still exits 0 — this is the
+  // actual mechanism, not a bug elsewhere, if INTEGRATION.md doesn't get updated.
+  // --disallowedTools scopes it to file edits only, not arbitrary shell/network access.
+  // --output-format json lets us surface what Claude actually did, for diagnostics.
+  const result = await execa(
+    'claude',
+    [
+      '-p',
+      prompt,
+      '--permission-mode',
+      'acceptEdits',
+      '--disallowedTools',
+      'Bash,WebFetch,WebSearch',
+      '--output-format',
+      'json',
+    ],
+    { cwd, reject: false },
+  );
+
+  if (result.exitCode === undefined) {
+    // execa couldn't even spawn the process — most commonly, the `claude` CLI isn't installed
+    // or isn't on PATH in the environment the Stop hook runs in.
+    return {
+      exitCode: 1,
+      stderr: `failed to run "claude" — is the Claude Code CLI installed and on PATH? (${result.shortMessage})`,
+    };
+  }
+
+  let summary = result.stdout.slice(0, MAX_SUMMARY_CHARS);
+  try {
+    const parsed = JSON.parse(result.stdout) as { result?: string };
+    if (typeof parsed.result === 'string') {
+      summary = parsed.result.slice(0, MAX_SUMMARY_CHARS);
+    }
+  } catch {
+    // Non-JSON output (unexpected CLI version/output-format) — fall back to raw stdout above.
+  }
+
+  return { exitCode: result.exitCode, stderr: result.stderr, summary };
 }
 
 function buildPrompt(changedPaths: string[], diff: string): string {
@@ -115,7 +157,9 @@ export async function runStopCheck(
 
   if (result.exitCode === 0) {
     await setBaseline(currentSha);
-    console.error('pit run-stop-check: .pit/INTEGRATION.md update requested successfully.');
+    console.error(
+      `pit run-stop-check: .pit/INTEGRATION.md update requested.${result.summary ? ` Claude: ${result.summary}` : ''}`,
+    );
   } else {
     console.error(
       `pit run-stop-check: claude -p failed (exit ${result.exitCode}): ${result.stderr}. Will retry on next Stop event.`,
