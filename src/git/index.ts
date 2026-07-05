@@ -2,6 +2,7 @@ export {
   isGitRepository,
   getRepoRoot,
   getRemoteUrl,
+  getCurrentBranch,
   getCurrentCommitSha,
   getChangedFilesSince,
   GitError,

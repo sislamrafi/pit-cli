@@ -55,6 +55,22 @@ export async function getRemoteUrl(
   return result.stdout.trim();
 }
 
+/**
+ * Current branch name, or null in detached-HEAD state (where per-branch baseline
+ * tracking doesn't apply).
+ */
+export async function getCurrentBranch(options?: GitUtilsOptions): Promise<string | null> {
+  const result = await execa('git', ['branch', '--show-current'], {
+    cwd: options?.cwd,
+    reject: false,
+  });
+  if (result.exitCode !== 0) {
+    return null;
+  }
+  const branch = result.stdout.trim();
+  return branch.length > 0 ? branch : null;
+}
+
 export async function getCurrentCommitSha(options?: GitUtilsOptions): Promise<string | null> {
   const result = await execa('git', ['rev-parse', 'HEAD'], {
     cwd: options?.cwd,

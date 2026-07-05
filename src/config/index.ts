@@ -56,11 +56,20 @@ export async function writeConfig(config: PitConfig, cwd?: string): Promise<void
   await writeFile(getConfigPath(cwd), JSON.stringify(config, null, 2) + '\n', 'utf-8');
 }
 
-export function createDefaultConfig(input: { subprojectName: string }): PitConfig {
+export function createDefaultConfig(input: {
+  subprojectName: string;
+  initialBranch?: string | null;
+  initialSha?: string | null;
+}): PitConfig {
+  const lastProcessedShaByBranch: Record<string, string> = {};
+  if (input.initialBranch && input.initialSha) {
+    lastProcessedShaByBranch[input.initialBranch] = input.initialSha;
+  }
   return {
     subproject_name: input.subprojectName,
     server_url: null,
     created_at: new Date().toISOString(),
+    last_processed_sha_by_branch: lastProcessedShaByBranch,
   };
 }
 

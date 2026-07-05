@@ -7,6 +7,7 @@ import {
   isGitRepository,
   getRepoRoot,
   getRemoteUrl,
+  getCurrentBranch,
   getCurrentCommitSha,
   getChangedFilesSince,
 } from './utils.js';
@@ -82,6 +83,25 @@ describe('getCurrentCommitSha', () => {
     await git(['commit', '-q', '-m', 'initial'], repoDir);
     const sha = await getCurrentCommitSha({ cwd: repoDir });
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
+  });
+});
+
+describe('getCurrentBranch', () => {
+  test('returns the current branch name after a commit', async () => {
+    await writeFile(join(repoDir, 'file.txt'), 'hello');
+    await git(['add', '.'], repoDir);
+    await git(['commit', '-q', '-m', 'initial'], repoDir);
+    await git(['checkout', '-q', '-b', 'feature-x'], repoDir);
+    expect(await getCurrentBranch({ cwd: repoDir })).toBe('feature-x');
+  });
+
+  test('returns null in detached HEAD state', async () => {
+    await writeFile(join(repoDir, 'file.txt'), 'hello');
+    await git(['add', '.'], repoDir);
+    await git(['commit', '-q', '-m', 'initial'], repoDir);
+    const sha = await getCurrentCommitSha({ cwd: repoDir });
+    await git(['checkout', '-q', sha as string], repoDir);
+    expect(await getCurrentBranch({ cwd: repoDir })).toBeNull();
   });
 });
 
