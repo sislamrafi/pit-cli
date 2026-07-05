@@ -74,7 +74,7 @@ async function defaultInvokeClaude(prompt: string, cwd: string): Promise<ClaudeI
  * (read directly, since `git diff` never shows untracked file content even when explicitly
  * pathspec'd to them).
  */
-async function buildDiffText(
+export async function buildDiffText(
   cwd: string,
   lastProcessedSha: string,
   relevantFiles: ChangedFile[],
@@ -102,7 +102,7 @@ async function buildDiffText(
   return [trackedDiff, ...untrackedBlocks].filter(Boolean).join('\n\n').slice(0, MAX_DIFF_CHARS);
 }
 
-function hashRelevantDiff(relevantFiles: ChangedFile[], diffText: string): string {
+export function hashRelevantDiff(relevantFiles: ChangedFile[], diffText: string): string {
   const fingerprint = relevantFiles
     .map((f) => `${f.status}:${f.path}`)
     .sort()
