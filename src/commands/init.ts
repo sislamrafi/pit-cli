@@ -1,9 +1,10 @@
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import type { Command } from 'commander';
 import { isGitRepository, getCurrentBranch, getCurrentCommitSha } from '../git/index.js';
 import { configExists, readConfig, writeConfig, createDefaultConfig } from '../config/index.js';
+import { getPitDir, getIntegrationDocPath } from '../config/paths.js';
 import { createIntegrationDocTemplate } from '../templates/integrationDoc.js';
 import { pathExists } from '../fs-utils.js';
 import { installHook } from './hookInstall.js';
@@ -12,7 +13,7 @@ export function registerInitCommand(program: Command): void {
   program
     .command('init')
     .description(
-      'Initialize PIT for this repo: writes .pit/config.json and INTEGRATION.md, and installs the Stop hook + skill.',
+      'Initialize PIT for this repo: writes .pit/config.json and .pit/INTEGRATION.md, and installs the Stop hook + skill.',
     )
     .option('--name <subprojectName>', 'subproject name (skips the interactive prompt)')
     .action(async (options: { name?: string }) => {
@@ -62,10 +63,11 @@ export async function runInit(cwd: string, options: { name?: string }): Promise<
     console.log(`pit init: wrote .pit/config.json for "${subprojectName}".`);
   }
 
-  const integrationMdPath = join(cwd, 'INTEGRATION.md');
+  const integrationMdPath = getIntegrationDocPath(cwd);
   if (!(await pathExists(integrationMdPath))) {
+    await mkdir(getPitDir(cwd), { recursive: true });
     await writeFile(integrationMdPath, createIntegrationDocTemplate(subprojectName), 'utf-8');
-    console.log('pit init: created INTEGRATION.md.');
+    console.log('pit init: created .pit/INTEGRATION.md.');
   }
 
   await installHook(cwd);

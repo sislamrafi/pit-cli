@@ -27,7 +27,7 @@ function buildPrompt(changedPaths: string[], diff: string): string {
     diff,
     '```',
     '',
-    'Update INTEGRATION.md to reflect any changes to public API, events, auth, or required config.',
+    'Update .pit/INTEGRATION.md to reflect any changes to public API, events, auth, or required config.',
     'Keep the existing structure. Only change sections that are actually affected.',
   ].join('\n');
 }
@@ -97,7 +97,7 @@ export async function runStopCheck(
   }
 
   console.error(
-    `pit run-stop-check: ${relevantFiles.length} integration-relevant file(s) changed on branch "${branch}", invoking Claude to update INTEGRATION.md...`,
+    `pit run-stop-check: ${relevantFiles.length} integration-relevant file(s) changed on branch "${branch}", invoking Claude to update .pit/INTEGRATION.md...`,
   );
 
   const diffResult = await execa(
@@ -115,7 +115,7 @@ export async function runStopCheck(
 
   if (result.exitCode === 0) {
     await setBaseline(currentSha);
-    console.error('pit run-stop-check: INTEGRATION.md update requested successfully.');
+    console.error('pit run-stop-check: .pit/INTEGRATION.md update requested successfully.');
   } else {
     console.error(
       `pit run-stop-check: claude -p failed (exit ${result.exitCode}): ${result.stderr}. Will retry on next Stop event.`,

@@ -7,3 +7,7 @@ export function getPitDir(cwd: string = process.cwd()): string {
 export function getConfigPath(cwd: string = process.cwd()): string {
   return join(getPitDir(cwd), 'config.json');
 }
+
+export function getIntegrationDocPath(cwd: string = process.cwd()): string {
+  return join(getPitDir(cwd), 'INTEGRATION.md');
+}

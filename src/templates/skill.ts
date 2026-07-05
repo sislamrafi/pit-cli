@@ -15,7 +15,7 @@ Then read \`.pit/cache/<subproject-name>.md\` for that service's current API, ev
 config contract before writing integration code.
 
 After changing this service's own public API, events, or required config: do **not** edit
-INTEGRATION.md yourself. \`pit run-stop-check\` (wired up via the Stop hook) will detect the
-change and update INTEGRATION.md automatically once this turn ends. Editing it directly here
-would race with that hook and could double-write or conflict.
+\`.pit/INTEGRATION.md\` yourself. \`pit run-stop-check\` (wired up via the Stop hook) will detect
+the change and update it automatically once this turn ends. Editing it directly here would race
+with that hook and could double-write or conflict.
 `;

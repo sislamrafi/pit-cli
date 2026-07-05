@@ -22,13 +22,13 @@ afterEach(async () => {
 });
 
 describe('runInit', () => {
-  test('writes config, INTEGRATION.md, Stop hook, and skill', async () => {
+  test('writes config, .pit/INTEGRATION.md, Stop hook, and skill', async () => {
     await runInit(repoDir, { name: 'auth-service' });
 
     const config = await readConfig(repoDir);
     expect(config.subproject_name).toBe('auth-service');
 
-    const integrationDoc = await readFile(join(repoDir, 'INTEGRATION.md'), 'utf-8');
+    const integrationDoc = await readFile(join(repoDir, '.pit', 'INTEGRATION.md'), 'utf-8');
     expect(integrationDoc).toContain('# auth-service — Integration Guide');
     expect(integrationDoc).toContain('## Public API');
 

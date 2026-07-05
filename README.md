@@ -1,6 +1,6 @@
 # pit
 
-`pit` (Project Integration Tool) keeps a service's `INTEGRATION.md` doc fresh, versioned, and
+`pit` (Project Integration Tool) keeps a service's `.pit/INTEGRATION.md` doc fresh, versioned, and
 automatically shared with whoever needs to connect to it — without a human writing or
 copy-pasting docs.
 
@@ -9,10 +9,10 @@ copy-pasting docs.
 1. You work on a sub-project (a service, a frontend, anything) inside Claude Code as normal.
 2. When Claude finishes a turn, `pit` checks whether anything changed that affects how other
    services would integrate with this one (routes, schemas, events, env contracts).
-3. If so, Claude is invoked briefly to update `INTEGRATION.md`, and `pit` pushes the new version
+3. If so, Claude is invoked briefly to update `.pit/INTEGRATION.md`, and `pit` pushes the new version
    to the PIT server.
 4. When a developer on a _different_ sub-project needs to integrate with this one, `pit` pulls
-   the latest `INTEGRATION.md` into Claude's context automatically.
+   the latest `.pit/INTEGRATION.md` into Claude's context automatically.
 
 ## Status
 
